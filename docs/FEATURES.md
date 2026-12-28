@@ -11,10 +11,11 @@ Status: **Tested** = automatic test pass; **Built** = code bana hai, phone par c
 | Video, photo or colour background | Built |
 | Export MP4, PNG, transparent PNG, JPEG, SRT, VTT | Built |
 | English, Hinglish, Hindi | Built |
+| In-app update check (needs signing secrets) | Built |
 | Projects: autosave, rename, duplicate, delete with confirm | Built |
 
 ## Abhi nahi bana
 
 Auto captions, AI Studio, lyrics/beat sync, keyframes/graph editor, motion tracking, 3D/curved/path text,
 multi-track timeline, video trim/split/merge, chroma key, logo/thumbnail templates, teleprompter,
-project backup/import, GIF/WebM/audio export, export queue and background export, signed release APK/AAB.
+project backup/import, GIF/WebM/audio export, export queue and background export, Play Store AAB.

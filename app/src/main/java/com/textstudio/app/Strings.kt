@@ -19,6 +19,7 @@ data class Strings(
     val importSubs: String, val export: String, val video: String, val png: String, val pngClear: String,
     val jpeg: String, val srt: String, val vtt: String, val quality: String,
     val exporting: String, val saved: String, val share: String, val failed: String, val badFile: String,
+    val checkUpdate: String, val upToDate: String, val newVersion: String, val updateFailed: String,
     val presetNames: List<String>, val inNames: List<String>, val outNames: List<String>, val loopNames: List<String>,
 )
 
@@ -44,6 +45,7 @@ private val english = Strings(
     "Import subtitles (SRT/VTT)", "Export", "Video MP4", "Image PNG", "Transparent PNG",
     "Image JPEG", "Subtitles SRT", "Subtitles VTT", "Quality",
     "Exporting…", "Saved", "Share", "Failed", "This file could not be read.",
+    "Check for update", "You have the latest version.", "New version available. Tap to download", "Could not check. Is the internet on?",
     listOf("Simple", "Neon", "Gold", "Fire", "Ice", "Caption"),
     listOf("None", "Fade", "Slide up", "Slide left", "Zoom", "Rotate", "Typewriter", "Word by word"),
     listOf("None", "Fade", "Slide down", "Zoom", "Rotate"),
@@ -68,6 +70,7 @@ private val hinglish = Strings(
     "Subtitle laao (SRT/VTT)", "Export", "Video MP4", "Photo PNG", "Transparent PNG",
     "Photo JPEG", "Subtitle SRT", "Subtitle VTT", "Quality",
     "Export ho raha hai…", "Save ho gaya", "Share karo", "Nahi hua", "Ye file padhi nahi ja saki.",
+    "Update check karo", "Aapke paas naya version hi hai.", "Naya version aa gaya. Download ke liye dabao", "Check nahi hua. Internet chalu hai?",
     listOf("Saada", "Neon", "Gold", "Aag", "Barf", "Caption"),
     listOf("Koi nahi", "Fade", "Neeche se", "Side se", "Zoom", "Ghoom kar", "Typewriter", "Ek ek shabd"),
     listOf("Koi nahi", "Fade", "Neeche", "Zoom", "Ghoom kar"),
@@ -92,6 +95,7 @@ private val hindi = Strings(
     "सबटाइटल लाएँ (SRT/VTT)", "एक्सपोर्ट", "वीडियो MP4", "फ़ोटो PNG", "पारदर्शी PNG",
     "फ़ोटो JPEG", "सबटाइटल SRT", "सबटाइटल VTT", "क्वालिटी",
     "एक्सपोर्ट हो रहा है…", "सेव हो गया", "शेयर करें", "नहीं हो सका", "यह फ़ाइल पढ़ी नहीं जा सकी।",
+    "अपडेट जाँचें", "आपके पास नया वर्शन ही है।", "नया वर्शन आ गया है। डाउनलोड के लिए दबाएँ", "जाँच नहीं हो सकी। क्या इंटरनेट चालू है?",
     listOf("सादा", "नियॉन", "गोल्ड", "आग", "बर्फ़", "कैप्शन"),
     listOf("कोई नहीं", "फ़ेड", "नीचे से", "बगल से", "ज़ूम", "घूमकर", "टाइपराइटर", "एक-एक शब्द"),
     listOf("कोई नहीं", "फ़ेड", "नीचे", "ज़ूम", "घूमकर"),

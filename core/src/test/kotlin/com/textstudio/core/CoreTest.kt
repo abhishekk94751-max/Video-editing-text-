@@ -57,6 +57,13 @@ class CoreTest {
         assertEquals(false, h.canRedo)
     }
 
+    @Test fun onlyNewerReleasesAreOffered() {
+        assertTrue(Versions.isNewer("v12", 11))
+        assertEquals(false, Versions.isNewer("v11", 11))
+        assertEquals(false, Versions.isNewer("v3", 11))
+        assertEquals(false, Versions.isNewer("latest", 11))
+    }
+
     @Test fun layerOperations() {
         val p = Project("p", "n", layers = listOf(layer, layer.copy(id = 2)))
         assertEquals(listOf(2L, 1L), p.move(1, 1).layers.map { it.id })

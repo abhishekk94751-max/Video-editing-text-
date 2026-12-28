@@ -64,6 +64,7 @@ fun HomeScreen(
                 Switch(lightTheme, onTheme)
                 Text(s.lightTheme)
             }
+            UpdateRow(s)
             Text(s.newProject, Modifier.padding(top = 16.dp, bottom = 8.dp), style = MaterialTheme.typography.titleLarge)
             listOf(Aspect.REEL to s.reel, Aspect.SQUARE to s.square, Aspect.WIDE to s.wide).forEach { (aspect, label) ->
                 Button({ onOpen(store.create("${s.project} ${projects.size + 1}", aspect)) }, Modifier.fillMaxWidth()) { Text(label) }
