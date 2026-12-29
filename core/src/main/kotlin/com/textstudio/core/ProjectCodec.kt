@@ -3,12 +3,18 @@ package com.textstudio.core
 import java.net.URLDecoder
 import java.net.URLEncoder
 
+/** A decoded project. [repaired] is true if something in the file was invalid and had to be changed. */
+data class Decoded(val project: Project, val repaired: Boolean)
+
 /**
  * Versioned text format: one record per line, `key=value` pairs separated by tabs, values URL-encoded.
  * Unknown keys are ignored and missing keys take defaults, so old files keep opening.
+ * Invalid values are replaced by defaults or limited to a safe range.
  */
 object ProjectCodec {
     private const val VERSION = 1
+    private const val MAX_MS = 3_600_000_000L
+    private val safeId = Regex("[A-Za-z0-9_-]{1,64}")
 
     fun encode(p: Project): String = buildString {
         appendLine(record("v" to VERSION, "id" to p.id, "name" to p.name, "aspect" to p.aspect.name,
@@ -25,51 +31,109 @@ object ProjectCodec {
         }
     }
 
-    fun decode(content: String): Project {
-        val lines = content.lines().filter { it.isNotBlank() }
+    fun decode(content: String): Project = read(content).project
+
+    /** Throws [IllegalArgumentException] if this is not a project this version can open. */
+    fun read(content: String): Decoded {
+        val lines = content.removePrefix("\uFEFF").lines().filter { it.isNotBlank() }
         require(lines.isNotEmpty()) { "Empty project file" }
-        val head = fields(lines.first())
-        val version = head["v"]?.toIntOrNull() ?: error("Not a project file")
+        val head = Fields(lines.first())
+        val version = requireNotNull(head["v"]?.toIntOrNull()?.takeIf { it >= 1 }) { "Not a project file" }
         require(version <= VERSION) { "Project was made by a newer app version" }
-        val base = Project(head.getValue("id"), head["name"].orEmpty())
-        return base.copy(
-            aspect = enumOr(head["aspect"], base.aspect),
-            background = head["bg"]?.toInt() ?: base.background,
+        // The id becomes the file name, so it must not be able to point anywhere else.
+        val id = requireNotNull(head["id"]?.takeIf(safeId::matches)) { "Project has no valid id" }
+        val base = Project(id, head["name"].orEmpty())
+        var repaired = head.broken
+
+        val records = lines.drop(1).map(::Fields)
+        var free = records.maxOfOrNull { it["id"]?.toLongOrNull()?.takeIf { n -> n in 1..Int.MAX_VALUE } ?: 0L } ?: 0L
+        val used = HashSet<Long>()
+        val layers = records.mapNotNull { f ->
+            repaired = repaired || f.broken
+            var layerId = f["id"]?.toLongOrNull()?.takeIf { it in 0..Int.MAX_VALUE }
+            if (layerId == null && f["text"] == null) {
+                repaired = true
+                return@mapNotNull null
+            }
+            if (layerId == null || !used.add(layerId)) {
+                layerId = ++free
+                used.add(layerId)
+                repaired = true
+            }
+            layer(layerId, f).also { repaired = repaired || f.broken }
+        }
+        val project = base.copy(
+            aspect = head.enum("aspect", base.aspect),
+            background = head.int("bg", base.background),
             videoUri = head["video"].orEmpty(),
             imageUri = head["image"].orEmpty(),
-            durationMs = head["duration"]?.toLong() ?: base.durationMs,
-            layers = lines.drop(1).map { layer(fields(it)) },
+            durationMs = head.long("duration", base.durationMs, 100, MAX_MS),
+            layers = layers,
         )
+        return Decoded(project, repaired || head.broken)
     }
 
-    private fun layer(f: Map<String, String>): TextLayer {
-        val d = TextLayer(f.getValue("id").toLong(), f["text"].orEmpty())
-        fun float(k: String, v: Float) = f[k]?.toFloat() ?: v
-        fun int(k: String, v: Int) = f[k]?.toInt() ?: v
-        fun long(k: String, v: Long) = f[k]?.toLong() ?: v
-        fun bool(k: String, v: Boolean) = f[k]?.toBoolean() ?: v
+    private fun layer(id: Long, f: Fields): TextLayer {
+        val d = TextLayer(id, f["text"].orEmpty())
         return d.copy(
-            x = float("x", d.x), y = float("y", d.y), size = float("size", d.size),
-            color = int("color", d.color), color2 = int("color2", d.color2), font = f["font"] ?: d.font,
-            bold = bool("bold", d.bold), italic = bool("italic", d.italic), underline = bool("underline", d.underline),
-            align = enumOr(f["align"], d.align), letterSpacing = float("letter", d.letterSpacing),
-            lineSpacing = float("line", d.lineSpacing), outline = float("outline", d.outline),
-            outlineColor = int("outlineColor", d.outlineColor), shadow = float("shadow", d.shadow),
-            glow = float("glow", d.glow), glowColor = int("glowColor", d.glowColor), boxColor = int("box", d.boxColor),
-            opacity = float("opacity", d.opacity), rotation = float("rotation", d.rotation),
-            startMs = long("start", d.startMs), endMs = long("end", d.endMs),
-            animIn = enumOr(f["in"], d.animIn), animOut = enumOr(f["out"], d.animOut),
-            animLoop = enumOr(f["loop"], d.animLoop), animMs = long("anim", d.animMs),
+            x = f.float("x", d.x, -1f, 2f), y = f.float("y", d.y, -1f, 2f),
+            size = f.float("size", d.size, 0.001f, 2f),
+            color = f.int("color", d.color), color2 = f.int("color2", d.color2), font = f["font"] ?: d.font,
+            bold = f.bool("bold", d.bold), italic = f.bool("italic", d.italic),
+            underline = f.bool("underline", d.underline),
+            align = f.enum("align", d.align), letterSpacing = f.float("letter", d.letterSpacing, -1f, 5f),
+            lineSpacing = f.float("line", d.lineSpacing, 0.1f, 10f), outline = f.float("outline", d.outline, 0f, 2f),
+            outlineColor = f.int("outlineColor", d.outlineColor), shadow = f.float("shadow", d.shadow, 0f, 2f),
+            glow = f.float("glow", d.glow, 0f, 2f), glowColor = f.int("glowColor", d.glowColor),
+            boxColor = f.int("box", d.boxColor),
+            opacity = f.float("opacity", d.opacity, 0f, 1f),
+            rotation = f.float("rotation", d.rotation, -36_000f, 36_000f),
+            startMs = f.long("start", d.startMs, 0, MAX_MS), endMs = f.long("end", d.endMs, 0, MAX_MS),
+            animIn = f.enum("in", d.animIn), animOut = f.enum("out", d.animOut),
+            animLoop = f.enum("loop", d.animLoop), animMs = f.long("anim", d.animMs, 1, 600_000),
         )
     }
 
-    private inline fun <reified E : Enum<E>> enumOr(name: String?, fallback: E): E =
-        enumValues<E>().firstOrNull { it.name == name } ?: fallback
+    /** One line. [broken] is set as soon as anything on it cannot be used as written. */
+    private class Fields(line: String) {
+        var broken = false
+        private val values: Map<String, String> = line.split('\t').associate { pair ->
+            if ('=' !in pair) broken = true
+            val raw = pair.substringAfter('=', "")
+            pair.substringBefore('=') to try {
+                URLDecoder.decode(raw, "UTF-8")
+            } catch (e: IllegalArgumentException) {
+                broken = true
+                raw
+            }
+        }
+
+        operator fun get(key: String): String? = values[key]
+
+        private inline fun <T> value(key: String, fallback: T, parse: (String) -> T?): T {
+            val text = values[key] ?: return fallback
+            return parse(text) ?: fallback.also { broken = true }
+        }
+
+        private fun <T : Comparable<T>> limit(v: T, min: T, max: T): T =
+            v.coerceIn(min, max).also { if (it != v) broken = true }
+
+        fun float(key: String, fallback: Float, min: Float, max: Float) =
+            limit(value(key, fallback) { s -> s.toFloatOrNull()?.takeIf { it.isFinite() } }, min, max)
+
+        fun long(key: String, fallback: Long, min: Long, max: Long) =
+            limit(value(key, fallback) { it.toLongOrNull() }, min, max)
+
+        fun int(key: String, fallback: Int) = value(key, fallback) { it.toIntOrNull() }
+
+        fun bool(key: String, fallback: Boolean) = value(key, fallback) { it.toBooleanStrictOrNull() }
+
+        inline fun <reified E : Enum<E>> enum(key: String, fallback: E): E {
+            val text = this[key] ?: return fallback
+            return enumValues<E>().firstOrNull { it.name == text } ?: fallback.also { broken = true }
+        }
+    }
 
     private fun record(vararg pairs: Pair<String, Any>) =
         pairs.joinToString("\t") { (k, v) -> "$k=" + URLEncoder.encode(v.toString(), "UTF-8") }
-
-    private fun fields(line: String) = line.split('\t').associate {
-        it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), "UTF-8")
-    }
 }

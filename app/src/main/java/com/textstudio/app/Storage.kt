@@ -6,25 +6,50 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.textstudio.core.Aspect
+import com.textstudio.core.Decoded
 import com.textstudio.core.Project
 import com.textstudio.core.ProjectCodec
 import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
 
 class ProjectStore(context: Context) {
     private val dir = File(context.filesDir, "projects").apply { mkdirs() }
 
-    /** Newest first. A damaged file is skipped and left on disk. */
+    private fun file(id: String) = File(dir, "$id.tsp")
+
+    /** Null for a file that is damaged beyond use or too big to be a project; it stays on disk. */
+    private fun read(file: File): Decoded? =
+        if (file.length() > MAX_BYTES) null else runCatching { ProjectCodec.read(file.readText()) }.getOrNull()
+
+    /** Before a file with invalid values can be saved over, a copy of the original is kept. */
+    private fun open(file: File): Project? {
+        val decoded = read(file) ?: return null
+        if (decoded.repaired) {
+            val backup = File(dir, file.name + ".bak")
+            // If no copy can be made, the project is not opened, so it cannot be overwritten.
+            if (!backup.exists() && runCatching { file.copyTo(backup) }.isFailure) return null
+        }
+        return decoded.project
+    }
+
+    /** Newest first. */
     fun list(): List<Project> = dir.listFiles { f -> f.extension == "tsp" }.orEmpty()
         .sortedByDescending { it.lastModified() }
-        .mapNotNull { runCatching { ProjectCodec.decode(it.readText()) }.getOrNull() }
+        .mapNotNull(::open)
+
+    /** Reads one project without decoding all the others. */
+    fun load(id: String): Project? =
+        file(id).takeIf { it.isFile }?.let(::open)?.takeIf { it.id == id } ?: list().firstOrNull { it.id == id }
 
     /** Writes to a temporary file first so a crash cannot leave half a project. */
     fun save(project: Project) {
-        val target = File(dir, project.id + ".tsp")
         val temp = File(dir, project.id + ".tmp")
-        temp.writeText(ProjectCodec.encode(project))
-        check(temp.renameTo(target)) { "Could not save the project" }
+        FileOutputStream(temp).use {
+            it.write(ProjectCodec.encode(project).toByteArray())
+            it.fd.sync()
+        }
+        check(temp.renameTo(file(project.id))) { "Could not save the project" }
     }
 
     fun create(name: String, aspect: Aspect): Project =
@@ -33,7 +58,12 @@ class ProjectStore(context: Context) {
     fun duplicate(project: Project) = save(project.copy(id = UUID.randomUUID().toString(), name = project.name + " (2)"))
 
     fun delete(project: Project) {
-        File(dir, project.id + ".tsp").delete()
+        file(project.id).delete()
+        File(dir, project.id + ".tsp.bak").delete()
+    }
+
+    private companion object {
+        const val MAX_BYTES = 10L * 1024 * 1024
     }
 }
 
@@ -52,8 +82,15 @@ fun importFont(context: Context, uri: Uri): String? = runCatching {
         ?.use { if (it.moveToFirst()) it.getString(0) else null }
         ?.replace(Regex("[/\\\\]"), "_") ?: "font.ttf"
     require(name.endsWith(".ttf", true) || name.endsWith(".otf", true))
-    val file = File(File(context.filesDir, "fonts").apply { mkdirs() }, name)
-    context.contentResolver.openInputStream(uri)!!.use { input -> file.outputStream().use(input::copyTo) }
-    android.graphics.Typeface.Builder(file).build() ?: run { file.delete(); error("Bad font") }
+    val fonts = File(context.filesDir, "fonts").apply { mkdirs() }
+    // Checked under another name first, so a bad file cannot replace a good font of the same name.
+    val temp = File.createTempFile("import", ".part", fonts)
+    try {
+        context.contentResolver.openInputStream(uri)!!.use { input -> temp.outputStream().use(input::copyTo) }
+        checkNotNull(android.graphics.Typeface.Builder(temp).build()) { "Bad font" }
+        check(temp.renameTo(File(fonts, name)))
+    } finally {
+        temp.delete()
+    }
     "file:$name"
 }.getOrNull()

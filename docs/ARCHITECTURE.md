@@ -14,6 +14,17 @@ Lifecycle 2.8.7, Media3 1.5.1, JUnit 4.13.2. Minimum Android 10.
 ## Updates
 
 Every push to `main` or `text-studio-v1` publishes a signed APK as a GitHub Release, once these two
-repository secrets exist: `KEYSTORE_BASE64` and `KEYSTORE_PASSWORD`. The app checks the latest release
-and offers to download it. Keep a private copy of the key: if it is lost, updates can no longer install
-over the old app.
+repository secrets exist: `KEYSTORE_BASE64` and `KEYSTORE_PASSWORD`. Other branches and pull requests
+are built with a throwaway key and cannot publish. The app checks the latest release and offers to
+download it; an automatic check is reused for 6 hours, the button always asks again. Keep a private copy
+of the key: if it is lost, updates can no longer install over the old app.
+
+## Shrinking
+
+Release builds use R8 and resource shrinking. Enum names are stored in project files, so
+`app/proguard-rules.pro` keeps them. The mapping file for reading crash reports is in the build artifact.
+
+## Damaged project files
+
+Invalid values are replaced or limited to a safe range, and the original is first copied to
+`<id>.tsp.bak`. A file that cannot be read at all, or was made by a newer version, is left untouched.

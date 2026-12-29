@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                         val chosen = language
-                        val project = openId?.let { id -> remember(id) { store.list().firstOrNull { it.id == id } } }
+                        val project = openId?.let { id -> remember(id) { store.load(id) } }
                         when {
                             chosen == null -> LanguageScreen(::choose)
                             project != null -> EditorScreen(project, chosen.strings, store, renderer) { openId = null }

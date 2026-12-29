@@ -23,8 +23,55 @@ import kotlin.math.max
 class Renderer(context: Context) {
     private val fontDir = File(context.filesDir, "fonts").apply { mkdirs() }
     private val typefaces = java.util.concurrent.ConcurrentHashMap<String, Typeface>()
+    @Volatile private var fontList: List<String>? = null
+    @Volatile private var fontVersion = 0
 
-    fun importedFonts(): List<String> = fontDir.listFiles().orEmpty().map { "file:" + it.name }.sorted()
+    fun importedFonts(): List<String> =
+        fontList ?: fontDir.listFiles().orEmpty().filter { it.extension.lowercase() in listOf("ttf", "otf") }
+            .map { "file:" + it.name }.sorted().also { fontList = it }
+
+    /** Call after a font file has been added or replaced. */
+    fun fontsChanged() {
+        typefaces.clear()
+        fontList = null
+        fontVersion++
+    }
+
+    /** Everything that changes where letters go. Colours and effects are applied at draw time. */
+    private data class Key(
+        val text: String, val font: String, val bold: Boolean, val italic: Boolean, val underline: Boolean,
+        val align: Align, val letterSpacing: Float, val lineSpacing: Float, val size: Float,
+        val width: Int, val fontVersion: Int,
+    )
+
+    /** Measured once and reused on every frame until the text or its shape changes. */
+    private class Shape(val paint: TextPaint, val boxWidth: Int, val full: StaticLayout) {
+        var partialText = ""
+        var partial: StaticLayout? = null
+        var gradient: LinearGradient? = null
+        var gradientFrom = 0
+        var gradientTo = 0
+    }
+
+    // One cache per thread: preview draws on the main thread and video export on its own, and Paint is not shareable.
+    private val shapes = object : ThreadLocal<LinkedHashMap<Key, Shape>>() {
+        override fun initialValue() = object : LinkedHashMap<Key, Shape>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, Shape>?) = size > 200
+        }
+    }
+    private val boxPaint = object : ThreadLocal<Paint>() {
+        override fun initialValue() = Paint(Paint.ANTI_ALIAS_FLAG)
+    }
+
+    private fun shape(layer: TextLayer, width: Int): Shape {
+        val key = Key(layer.text, layer.font, layer.bold, layer.italic, layer.underline, layer.align,
+            layer.letterSpacing, layer.lineSpacing, layer.size, width, fontVersion)
+        return shapes.get()!!.getOrPut(key) {
+            val paint = paint(layer, width)
+            val boxWidth = boxWidth(layer, paint, width)
+            Shape(paint, boxWidth, layout(layer.text, paint, layer, boxWidth))
+        }
+    }
 
     private fun typeface(layer: TextLayer): Typeface {
         val base = typefaces.getOrPut(layer.font) {
@@ -61,9 +108,9 @@ class Renderer(context: Context) {
 
     /** Unrotated area of a layer, for touch selection. */
     fun bounds(layer: TextLayer, width: Int, height: Int): RectF {
-        val paint = paint(layer, width)
-        val w = boxWidth(layer, paint, width)
-        val h = layout(layer.text, paint, layer, w).height
+        val shape = shape(layer, width)
+        val w = shape.boxWidth
+        val h = shape.full.height
         val cx = layer.x * width
         val cy = layer.y * height
         return RectF(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
@@ -76,10 +123,18 @@ class Renderer(context: Context) {
     private fun drawLayer(canvas: Canvas, layer: TextLayer, timeMs: Long, width: Int, height: Int) {
         val frame = Animator.frame(layer, timeMs) ?: return
         if (frame.alpha <= 0f || frame.text.isEmpty()) return
-        val paint = paint(layer, width)
-        val boxWidth = boxWidth(layer, paint, width)
-        val fullHeight = layout(layer.text, paint, layer, boxWidth).height
-        val text = layout(frame.text, paint, layer, boxWidth)
+        val shape = shape(layer, width)
+        val paint = shape.paint
+        val boxWidth = shape.boxWidth
+        val fullHeight = shape.full.height
+        val text = if (frame.text == layer.text) shape.full else {
+            shape.partial?.takeIf { shape.partialText == frame.text }
+                ?: layout(frame.text, paint, layer, boxWidth).also { shape.partial = it; shape.partialText = frame.text }
+        }
+        // The paint is reused, so undo what the last draw left on it.
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+        paint.clearShadowLayer()
         val size = paint.textSize
 
         canvas.save()
@@ -87,11 +142,13 @@ class Renderer(context: Context) {
         canvas.rotate(frame.rotation)
         canvas.scale(frame.scale, frame.scale)
         canvas.translate(-boxWidth / 2f, -fullHeight / 2f)
-        val count = canvas.saveLayerAlpha(null, (frame.alpha * 255).toInt())
+        // An off-screen layer is costly and only needed when the text is see-through.
+        val alpha = (frame.alpha * 255).toInt()
+        val count = if (alpha < 255) canvas.saveLayerAlpha(null, alpha) else canvas.save()
 
         if (layer.boxColor != 0) {
             val pad = size * 0.3f
-            val box = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = layer.boxColor }
+            val box = boxPaint.get()!!.apply { color = layer.boxColor }
             canvas.drawRoundRect(RectF(-pad, -pad / 2, boxWidth + pad, fullHeight + pad / 2), pad, pad, box)
         }
         if (layer.glow > 0f) {
@@ -116,7 +173,12 @@ class Renderer(context: Context) {
         }
         paint.color = layer.color
         if (layer.color2 != 0) {
-            paint.shader = LinearGradient(0f, 0f, 0f, fullHeight.toFloat(), layer.color, layer.color2, Shader.TileMode.CLAMP)
+            if (shape.gradient == null || shape.gradientFrom != layer.color || shape.gradientTo != layer.color2) {
+                shape.gradient = LinearGradient(0f, 0f, 0f, fullHeight.toFloat(), layer.color, layer.color2, Shader.TileMode.CLAMP)
+                shape.gradientFrom = layer.color
+                shape.gradientTo = layer.color2
+            }
+            paint.shader = shape.gradient
         }
         text.draw(canvas)
 

@@ -39,7 +39,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
@@ -66,6 +68,7 @@ import com.textstudio.core.Subtitles
 import com.textstudio.core.TextLayer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
@@ -75,7 +78,12 @@ fun EditorScreen(initial: Project, s: Strings, store: ProjectStore, renderer: Re
     val history = remember { History(initial) }
     var project by remember { mutableStateOf(initial) }
     var selectedId by remember { mutableStateOf(initial.layers.lastOrNull()?.id) }
-    var timeMs by remember { mutableLongStateOf(initial.layers.lastOrNull()?.let { (it.startMs + it.endMs) / 2 } ?: 0L) }
+    // Changes on every frame while playing. Read it only while drawing, in callbacks, or in a small composable,
+    // never in this function's body, or the whole editor is rebuilt every frame.
+    val time = remember { mutableLongStateOf(initial.layers.lastOrNull()?.let { (it.startMs + it.endMs) / 2 } ?: 0L) }
+    var timeMs by time
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
     var exportMenu by remember { mutableStateOf(false) }
     var quality by remember { mutableIntStateOf(1080) }
@@ -105,7 +113,7 @@ fun EditorScreen(initial: Project, s: Strings, store: ProjectStore, renderer: Re
         if (project.videoUri.isEmpty()) null else ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(project.videoUri))
             prepare()
-            seekTo(timeMs)
+            seekTo(Snapshot.withoutReadObservation { timeMs })
         }
     }
     DisposableEffect(player) { onDispose { player?.release() } }
@@ -145,65 +153,87 @@ fun EditorScreen(initial: Project, s: Strings, store: ProjectStore, renderer: Re
 
     val videoPicker = rememberLauncherForActivityResult(OpenDocument()) { uri ->
         if (uri != null) {
-            val next = withVideo(context, project, uri)
-            if (next == null) toast(s.badFile) else { edit(next); seek(0) }
+            scope.launch {
+                val video = withContext(Dispatchers.IO) { readVideo(context, uri) }
+                if (video == null) toast(s.badFile) else { edit(withVideo(project, video)); seek(0) }
+            }
         }
     }
     val imagePicker = rememberLauncherForActivityResult(OpenDocument()) { uri ->
         if (uri != null) {
-            keepAccess(context, uri)
-            if (loadImage(context, uri.toString()) == null) toast(s.badFile)
-            else edit(project.copy(imageUri = uri.toString(), videoUri = ""))
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    keepAccess(context, uri)
+                    loadImage(context, uri.toString()) != null
+                }
+                if (ok) edit(project.copy(imageUri = uri.toString(), videoUri = "")) else toast(s.badFile)
+            }
         }
     }
     val fontPicker = rememberLauncherForActivityResult(OpenDocument()) { uri ->
         if (uri != null) {
-            val font = importFont(context, uri)
-            val layer = project.layers.firstOrNull { it.id == selectedId }
-            if (font == null) toast(s.badFile) else if (layer != null) edit(project.replace(layer.copy(font = font)))
+            val target = selectedId
+            scope.launch {
+                val font = withContext(Dispatchers.IO) { importFont(context, uri) }
+                if (font != null) renderer.fontsChanged()
+                val layer = project.layers.firstOrNull { it.id == target }
+                if (font == null) toast(s.badFile) else if (layer != null) edit(project.replace(layer.copy(font = font)))
+            }
         }
     }
     val subtitlePicker = rememberLauncherForActivityResult(OpenDocument()) { uri ->
         if (uri != null) {
-            val cues = runCatching {
-                context.contentResolver.openInputStream(uri)!!.bufferedReader().use { Subtitles.parse(it.readText()) }
-            }.getOrDefault(emptyList())
-            if (cues.isEmpty()) toast(s.badFile) else {
-                val first = project.nextId()
-                val layers = cues.mapIndexed { i, c ->
-                    TextLayer(first + i, c.text, y = 0.82f, size = 0.055f, bold = true,
-                        boxColor = 0x99000000.toInt(), startMs = c.startMs, endMs = c.endMs)
+            scope.launch {
+                val cues = withContext(Dispatchers.IO) { readSubtitles(context, uri) }
+                if (cues.isEmpty()) toast(s.badFile) else {
+                    val first = project.nextId()
+                    val layers = cues.mapIndexed { i, c ->
+                        TextLayer(first + i, c.text, y = 0.82f, size = 0.055f, bold = true,
+                            boxColor = 0x99000000.toInt(), startMs = c.startMs, endMs = c.endMs)
+                    }
+                    val end = if (project.videoUri.isEmpty()) maxOf(project.durationMs, cues.maxOf { it.endMs }) else project.durationMs
+                    edit(project.copy(layers = project.layers + layers, durationMs = end))
+                    selectedId = first
+                    seek(cues.first().startMs + 1)
                 }
-                val end = if (project.videoUri.isEmpty()) maxOf(project.durationMs, cues.maxOf { it.endMs }) else project.durationMs
-                edit(project.copy(layers = project.layers + layers, durationMs = end))
-                selectedId = first
-                seek(cues.first().startMs + 1)
             }
         }
     }
 
     fun exportFile(kind: String) {
+        if (busy) return
         playing = false
-        val name = fileName(project)
-        runCatching {
-            when (kind) {
-                "srt", "vtt" -> {
-                    val cues = project.layers.map { Cue(it.startMs, it.endMs, it.text) }
-                    val text = if (kind == "srt") Subtitles.toSrt(cues) else Subtitles.toVtt(cues)
-                    val mime = if (kind == "srt") "application/x-subrip" else "text/vtt"
-                    saveToPhone(context, "$name.$kind", mime) { it.write(text.toByteArray()) } to mime
-                }
-                else -> {
-                    val jpeg = kind == "jpg"
-                    check(project.videoUri.isEmpty() || kind == "clear") { s.video }
-                    val bitmap = renderStill(context, renderer, project, timeMs, quality, kind == "clear")
-                    val mime = if (jpeg) "image/jpeg" else "image/png"
-                    saveToPhone(context, "$name.${if (jpeg) "jpg" else "png"}", mime) {
-                        check(bitmap.compress(if (jpeg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG, 95, it))
-                    } to mime
+        busy = true
+        val source = project
+        val at = timeMs
+        val size = quality
+        val name = fileName(source)
+        scope.launch {
+            // Drawing, compressing and writing a picture takes long enough to freeze the screen.
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    when (kind) {
+                        "srt", "vtt" -> {
+                            val cues = source.layers.map { Cue(it.startMs, it.endMs, it.text) }
+                            val text = if (kind == "srt") Subtitles.toSrt(cues) else Subtitles.toVtt(cues)
+                            val mime = if (kind == "srt") "application/x-subrip" else "text/vtt"
+                            saveToPhone(context, "$name.$kind", mime) { it.write(text.toByteArray()) } to mime
+                        }
+                        else -> {
+                            val jpeg = kind == "jpg"
+                            check(source.videoUri.isEmpty() || kind == "clear") { s.video }
+                            val bitmap = renderStill(context, renderer, source, at, size, kind == "clear")
+                            val mime = if (jpeg) "image/jpeg" else "image/png"
+                            saveToPhone(context, "$name.${if (jpeg) "jpg" else "png"}", mime) {
+                                check(bitmap.compress(if (jpeg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG, 95, it))
+                            } to mime
+                        }
+                    }
                 }
             }
-        }.onSuccess { result = it }.onFailure { toast(s.failed + ": " + it.message) }
+            busy = false
+            saved.onSuccess { result = it }.onFailure { toast(s.failed + ": " + it.message) }
+        }
     }
     fun exportVideo() {
         playing = false
@@ -229,7 +259,7 @@ fun EditorScreen(initial: Project, s: Strings, store: ProjectStore, renderer: Re
             TextButton({ project = history.undo() }, enabled = history.canUndo) { Text("↶", style = MaterialTheme.typography.titleLarge) }
             TextButton({ project = history.redo() }, enabled = history.canRedo) { Text("↷", style = MaterialTheme.typography.titleLarge) }
             Box {
-                Button({ exportMenu = true }, Modifier.padding(end = 8.dp)) { Text(s.export) }
+                Button({ exportMenu = true }, Modifier.padding(end = 8.dp), enabled = !busy) { Text(s.export) }
                 DropdownMenu(exportMenu, { exportMenu = false }) {
                     fun pick(action: () -> Unit) { exportMenu = false; action() }
                     DropdownMenuItem({ Text("${s.quality}: ${quality}p") }, { quality = if (quality == 1080) 720 else 1080 })
@@ -250,7 +280,6 @@ fun EditorScreen(initial: Project, s: Strings, store: ProjectStore, renderer: Re
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
             val ratio = project.aspect.width.toFloat() / project.aspect.height
             val current by rememberUpdatedState(project)
-            val now by rememberUpdatedState(timeMs)
             Box(Modifier.aspectRatio(ratio, matchHeightConstraintsFirst = maxWidth / maxHeight > ratio)) {
                 if (player != null) {
                     AndroidView(
@@ -262,14 +291,14 @@ fun EditorScreen(initial: Project, s: Strings, store: ProjectStore, renderer: Re
                 Canvas(
                     Modifier.fillMaxSize()
                         .pointerInput(project.id) {
-                            detectTapGestures { p -> pick(renderer, current, now, p.x, p.y, size.width, size.height)?.let { selectedId = it } }
+                            detectTapGestures { p -> pick(renderer, current, timeMs, p.x, p.y, size.width, size.height)?.let { selectedId = it } }
                         }
                         .pointerInput(project.id) {
                             var dragging: Long? = null
                             var tag = ""
                             detectDragGestures(
                                 onDragStart = { p ->
-                                    dragging = pick(renderer, current, now, p.x, p.y, size.width, size.height)
+                                    dragging = pick(renderer, current, timeMs, p.x, p.y, size.width, size.height)
                                     dragging?.let { selectedId = it }
                                     tag = "drag" + System.nanoTime()
                                 },
@@ -311,8 +340,7 @@ fun EditorScreen(initial: Project, s: Strings, store: ProjectStore, renderer: Re
 
         Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton({ playing = !playing }) { Text(if (playing) "❚❚" else "▶", style = MaterialTheme.typography.titleLarge) }
-            Slider(timeMs.toFloat(), { seek(it.toLong()) }, Modifier.weight(1f), valueRange = 0f..project.durationMs.toFloat())
-            Text(clock(timeMs), Modifier.padding(horizontal = 8.dp))
+            Timeline({ time.longValue }, project.durationMs, ::seek, Modifier.weight(1f))
             Button(::addText) { Text(s.addText) }
         }
         if (project.layers.isEmpty()) Text(s.hint, Modifier.padding(horizontal = 16.dp), color = Color.Gray)
@@ -365,6 +393,15 @@ fun EditorScreen(initial: Project, s: Strings, store: ProjectStore, renderer: Re
     }
 }
 
+/** The only part of the screen that is rebuilt as the time moves. */
+@Composable
+private fun Timeline(time: () -> Long, durationMs: Long, onSeek: (Long) -> Unit, modifier: Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Slider(time().toFloat(), { onSeek(it.toLong()) }, Modifier.weight(1f), valueRange = 0f..durationMs.toFloat())
+        Text(clock(time()), Modifier.padding(horizontal = 8.dp))
+    }
+}
+
 @Composable
 private fun produceImage(context: Context, uri: String) =
     androidx.compose.runtime.produceState<Bitmap?>(null, uri) {
@@ -382,8 +419,10 @@ private fun keepAccess(context: Context, uri: Uri) {
     runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
 }
 
-/** The project with this video as its background, taking its length and shape. */
-private fun withVideo(context: Context, project: Project, uri: Uri): Project? = runCatching {
+private class Video(val uri: String, val durationMs: Long, val width: Long, val height: Long)
+
+/** Reads only the video's details, not its frames. Slow enough to be kept off the main thread. */
+private fun readVideo(context: Context, uri: Uri): Video? = runCatching {
     keepAccess(context, uri)
     val info = MediaMetadataRetriever()
     try {
@@ -394,14 +433,37 @@ private fun withVideo(context: Context, project: Project, uri: Uri): Project? = 
         var height = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
         require(duration > 0 && width > 0 && height > 0)
         if (number(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180 != 0L) width = height.also { height = width }
-        val aspect = Aspect.entries.minBy { abs(it.width.toFloat() / it.height - width.toFloat() / height) }
-        val layers = project.layers.map {
-            if (it.endMs == project.durationMs) it.copy(endMs = duration) else it
-        }
-        project.copy(videoUri = uri.toString(), imageUri = "", aspect = aspect, durationMs = duration, layers = layers)
+        Video(uri.toString(), duration, width, height)
     } finally {
         info.release()
     }
 }.getOrNull()
+
+/** The project with this video as its background, taking its length and shape. */
+private fun withVideo(project: Project, video: Video): Project {
+    val ratio = video.width.toFloat() / video.height
+    val aspect = Aspect.entries.minBy { abs(it.width.toFloat() / it.height - ratio) }
+    val layers = project.layers.map {
+        if (it.endMs == project.durationMs) it.copy(endMs = video.durationMs) else it
+    }
+    return project.copy(videoUri = video.uri, imageUri = "", aspect = aspect, durationMs = video.durationMs, layers = layers)
+}
+
+private const val MAX_SUBTITLE_CHARS = 2_000_000
+
+/** Empty if the file cannot be read, has no cues, or is far too big to be subtitles. */
+private fun readSubtitles(context: Context, uri: Uri): List<Cue> = runCatching {
+    context.contentResolver.openInputStream(uri)!!.bufferedReader().use { reader ->
+        val text = StringBuilder()
+        val buffer = CharArray(8192)
+        while (true) {
+            val read = reader.read(buffer)
+            if (read < 0) break
+            text.appendRange(buffer, 0, read)
+            require(text.length <= MAX_SUBTITLE_CHARS)
+        }
+        Subtitles.parse(text.toString())
+    }
+}.getOrDefault(emptyList())
 
 fun clock(ms: Long): String = "%d:%02d.%d".format(ms / 60_000, ms / 1000 % 60, ms % 1000 / 100)
