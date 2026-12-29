@@ -19,7 +19,15 @@ def nodes():
     for _ in range(5):
         out = sh("uiautomator dump /sdcard/ui.xml", check=False)
         if "dumped to" in out:
-            return list(ET.fromstring(adb("exec-out", "cat", "/sdcard/ui.xml")).iter("node"))
+            found = list(ET.fromstring(adb("exec-out", "cat", "/sdcard/ui.xml")).iter("node"))
+            # The emulator's own launcher is slow to start and may put up a "not responding" box.
+            labels = {n.get("text"): n for n in found}
+            if any("Launcher isn't responding" in (t or "") for t in labels) and "Wait" in labels:
+                x1, y1, x2, y2 = map(int, re.findall(r"\d+", labels["Wait"].get("bounds")))
+                sh(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
+                time.sleep(3)
+                continue
+            return found
         time.sleep(1)
     return []
 
@@ -136,6 +144,7 @@ def measure(tag):
     sh(f"rm {DATA}/files/projects/perf.tsp {DATA}/files/projects/still.tsp")
 
 adb("root"); adb("wait-for-device"); time.sleep(5)
+time.sleep(60)  # let the freshly booted emulator settle
 sh("settings put global window_animation_scale 0")
 results["old_apk_bytes"] = os.path.getsize("old.apk")
 results["new_apk_bytes"] = os.path.getsize("new.apk")
