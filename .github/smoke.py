@@ -240,10 +240,10 @@ def languages():
 def backup_restore():
     """Real Android backup and restore with the on-device test transport."""
     sh("bmgr enable true"); sh("bmgr transport com.android.localtransport/.LocalTransport")
-    sh(f"am force-stop {PKG}")
+    launch(); sh("input keyevent HOME"); time.sleep(3)  # a force-stopped app is not eligible for backup
     wanted = sorted(sh(f"ls {DATA}/files/projects").split())
     out = sh(f"bmgr backupnow {PKG}")
-    assert "Backup finished with result: Success" in out, out[-400:]
+    assert f"Package {PKG} with result: Success" in out, out[-400:]
     stored = sh("find /data/data/com.android.localtransport/files -type f -name '*textstudio*'", check=False).split()
     for path in stored:
         print(f"::warning::backup file {path}: " + sh(f"tar -tf {path}", check=False).replace("\n", " ")[:900])
