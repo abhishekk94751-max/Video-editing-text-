@@ -186,7 +186,7 @@ def upgrade():
     assert sh(f"cat {DATA}/files/projects/*.tsp") == before, "old project changed on upgrade"
 
 def privacy():
-    tap("Privacy"); expect(".*checks GitHub.*"); tap("OK")
+    tap("Privacy"); expect("(?s).*checks GitHub.*"); tap("OK")
 
 def back_button():
     open_project("PerfProject"); sh("input keyevent BACK"); expect("My projects")
@@ -244,20 +244,29 @@ def backup_restore():
     wanted = sorted(sh(f"ls {DATA}/files/projects").split())
     out = sh(f"bmgr backupnow {PKG}")
     assert "Backup finished with result: Success" in out, out[-400:]
+    stored = sh("find /data/data/com.android.localtransport/files -type f -name '*textstudio*'", check=False).split()
+    for path in stored:
+        print(f"::warning::backup file {path}: " + sh(f"tar -tf {path}", check=False).replace("\n", " ")[:900])
+    print(f"::warning::{len(stored)} backup files; bmgr backupnow said: " + out.replace("\n", " ")[-400:])
+    adb("logcat", "-c")
     sh(f"pm clear {PKG}")
     sets = sh("bmgr list sets")
     token = re.search(r"^\s*([0-9a-f]+)\s*:", sets, re.M).group(1)
     out = sh(f"bmgr restore {token} {PKG}")
     time.sleep(3)
     restored = sorted(sh(f"ls {DATA}/files/projects", check=False).split())
+    if restored != wanted:
+        lines = [l[30:] for l in adb("logcat", "-d").split("\n") if re.search(r"Backup|Restore|BkpXport|LocalTransport", l)]
+        print("::warning::" + "%0A".join(lines[-30:])[-3500:])
     assert restored == wanted, f"restored {restored} of {wanted}: {out[-300:]}"
+    results["restored_projects"] = len(restored)
     results["restored_fonts"] = sh(f"ls {DATA}/files/fonts", check=False).strip() or "none (cloud-style backup)"
 
 def play_build():
     adb("install", "-r", "play.apk")
     launch(); expect("My projects")
     assert not any("Check for update" in t for t in texts()), "Play build shows the updater"
-    tap("Privacy"); expect(".*no internet permission.*"); tap("OK")
+    tap("Privacy"); expect("(?s).*no internet permission.*"); tap("OK")
     open_project("PerfProject"); export("Video MP4", "Movies", "play_video_export_s"); tap("←")
     open_project("VideoProject"); tap("▶", verify=False); time.sleep(6)
     export("Video MP4", "Movies", "play_export_over_video_s"); tap("←")
