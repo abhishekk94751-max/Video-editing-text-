@@ -158,6 +158,8 @@ class VideoExport(private val context: Context) {
             )
             output.delete()
             transformer = Transformer.Builder(context)
+                // Media3 would otherwise report editing sessions to Android's media metrics service.
+                .setUsePlatformDiagnostics(false)
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {

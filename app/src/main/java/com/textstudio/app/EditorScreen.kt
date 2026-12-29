@@ -114,7 +114,7 @@ fun EditorScreen(initial: Project, s: Strings, store: ProjectStore, renderer: Re
     BackHandler { leave() }
 
     val player = remember(project.videoUri) {
-        if (!Safety.isPickedMedia(project.videoUri)) null else ExoPlayer.Builder(context).build().apply {
+        if (!Safety.isPickedMedia(project.videoUri)) null else ExoPlayer.Builder(context).setUsePlatformDiagnostics(false).build().apply {
             setWakeMode(C.WAKE_MODE_NONE)
             setMediaItem(MediaItem.fromUri(project.videoUri))
             prepare()
