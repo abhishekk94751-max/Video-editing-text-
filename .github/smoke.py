@@ -116,6 +116,18 @@ def export(item, folder, label):
     shot("export-failed")
     raise RuntimeError(f"{item} produced no file")
 
+def open_project(name):
+    """Taps a project until its editor appears; a busy emulator can swallow a tap."""
+    for attempt in range(4):
+        tap(name)
+        for _ in range(8):
+            if "▶" in texts():
+                return
+            time.sleep(1)
+        where = [(n.get("text"), n.get("bounds")) for n in nodes() if n.get("text") == name]
+        print(f"::warning::tap {attempt + 1} on {name} did not open it, {where}")
+    raise RuntimeError(f"{name} does not open; saw {texts()}")
+
 def playback(label):
     tap("▶")
     sh(f"dumpsys gfxinfo {PKG} reset")
@@ -133,12 +145,12 @@ def measure(tag):
     seed("perf", project("perf", "PerfProject", STYLED))
     seed("still", project("still", "StillProject", STATIC))
     results[f"{tag}_cold_start_ms"] = sorted(launch() for _ in range(5))[2]
-    tap("PerfProject")
+    open_project("PerfProject")
     shot(f"{tag}-editor")
     playback(f"{tag}_playback")
     export("Video MP4", "Movies", f"{tag}_export_animated_s")
     tap("←")
-    tap("StillProject")
+    open_project("StillProject")
     export("Video MP4", "Movies", f"{tag}_export_static_s")
     tap("←")
     sh(f"rm {DATA}/files/projects/perf.tsp {DATA}/files/projects/still.tsp")
@@ -158,7 +170,7 @@ try:
     # Upgrade in place.
     adb("install", "-r", "new.apk"); adb("logcat", "-c")
     launch(); expect("Project 1"); expect("Your text")
-    tap("Project 1"); expect("Your text"); tap("←")
+    open_project("Project 1"); expect("Your text"); tap("←")
     assert sh(f"cat {DATA}/files/projects/*.tsp") == saved, "old project changed on upgrade"
     results["upgrade_keeps_old_project_and_language"] = "pass"
     measure("new")
@@ -171,22 +183,22 @@ try:
     bad = "v=1\tid=bad\tname=Damaged\tduration=oops\nid=1\ttext=still+here\tx=NaN\tsize=999999\n"
     seed("bad", bad)
     seed("junk", "not a project")
-    launch(); expect("Damaged"); tap("Damaged"); expect("still here"); shot("damaged"); tap("←")
+    launch(); expect("Damaged"); open_project("Damaged"); expect("still here"); shot("damaged"); tap("←")
     assert sh(f"cat {DATA}/files/projects/bad.tsp.bak") == bad, "backup differs"
     assert sh(f"cat {DATA}/files/projects/junk.tsp") == "not a project"
     results["damaged_file_backup"] = "pass"
 
     # Still pictures and subtitles.
-    tap("Damaged"); export("Image PNG", "Pictures", "png_export_s"); export("Transparent PNG", "Pictures", "clear_png_s")
+    open_project("Damaged"); export("Image PNG", "Pictures", "png_export_s"); export("Transparent PNG", "Pictures", "clear_png_s")
     export("Subtitles SRT", "Download", "srt_export_s"); tap("←")
 
     # Video background: preview through ExoPlayer and export on top of it.
     seed("clip", project("clip", "ClipSource", STATIC, duration=3000))
-    launch(); tap("ClipSource"); name = export("Video MP4", "Movies", "clip_source_s"); tap("←")
+    launch(); open_project("ClipSource"); name = export("Video MP4", "Movies", "clip_source_s"); tap("←")
     rows = sh("content query --uri content://media/external/video/media --projection _id:_display_name")
     media = re.search(rf"_id=(\d+), _display_name={re.escape(name)}", rows).group(1)
     seed("video", project("video", "VideoProject", STYLED, video=f"content://media/external/video/media/{media}", duration=3000))
-    launch(); tap("VideoProject"); time.sleep(3); shot("video-preview"); tap("▶"); time.sleep(6)
+    launch(); open_project("VideoProject"); time.sleep(3); shot("video-preview"); tap("▶"); time.sleep(6)
     export("Video MP4", "Movies", "export_over_video_s"); tap("←")
     results["video_background"] = "pass"
 
@@ -203,6 +215,9 @@ open("out/logcat.txt", "w").write(adb("logcat", "-d", check=False))
 results["failures"] = failures
 print(json.dumps(results, indent=1, ensure_ascii=False))
 json.dump(results, open("out/results.json", "w"), indent=1, ensure_ascii=False)
+if failures:
+    lines = [l for l in adb("logcat", "-d", check=False).split("\n") if re.search(r"textstudio|ANR in|FATAL", l)]
+    print("::warning::" + "%0A".join(lines[-25:])[-3500:])
 for f in failures:
     print("::error::" + f.replace("\n", "%0A")[:2000])
 print("::notice::" + json.dumps(results, ensure_ascii=False)[:3500])
