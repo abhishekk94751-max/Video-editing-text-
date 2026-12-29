@@ -84,7 +84,12 @@ class Renderer(context: Context) {
                 }.getOrDefault(Typeface.DEFAULT)
             } else Typeface.create(layer.font, Typeface.NORMAL)
         }
-        val style = (if (layer.bold) Typeface.BOLD else 0) or (if (layer.italic) Typeface.ITALIC else 0)
+        val style = when {
+            layer.bold && layer.italic -> Typeface.BOLD_ITALIC
+            layer.bold -> Typeface.BOLD
+            layer.italic -> Typeface.ITALIC
+            else -> Typeface.NORMAL
+        }
         return Typeface.create(base, style)
     }
 
