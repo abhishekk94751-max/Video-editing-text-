@@ -38,18 +38,28 @@ def shot(name):
     with open(f"out/{name}.png", "wb") as f:
         f.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True).stdout)
 
-def tap(match, timeout=30):
+def tap(match, timeout=30, verify=True):
+    """Taps the text. If nothing on screen changes, the tap was lost and is sent again."""
     end = time.time() + timeout
     while time.time() < end:
-        for n in nodes():
+        found = nodes()
+        for n in found:
             if re.fullmatch(match, n.get("text", "")):
                 x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds")))
                 sh(f"input tap {(x1 + x2) // 2} {(y1 + y2) // 2}")
-                time.sleep(1.5)
-                return
-        time.sleep(1)
+                if not verify:
+                    return
+                before = [m.get("text") for m in found]
+                for _ in range(4):
+                    time.sleep(1.5)
+                    if [m.get("text") for m in nodes()] != before:
+                        return
+                print(f"::warning::tap on {match} changed nothing, sending it again")
+                break
+        else:
+            time.sleep(1)
     shot("missing")
-    raise RuntimeError(f"not on screen: {match}; saw {texts()}")
+    raise RuntimeError(f"not on screen or not responding: {match}; saw {texts()}")
 
 def expect(match, timeout=30):
     end = time.time() + timeout
@@ -101,8 +111,8 @@ def files(folder):
 def export(item, folder, label):
     before = set(files(folder))
     tap("Export")
+    tap(item, verify=False)
     start = time.time()
-    tap(item)
     while time.time() - start < 420:
         new = set(files(folder)) - before
         if new:
