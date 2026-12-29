@@ -1,3 +1,5 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package com.textstudio.app
 
 import android.content.ContentValues
@@ -25,6 +27,7 @@ import com.google.common.collect.ImmutableList
 import com.textstudio.core.Animator
 import com.textstudio.core.Frame
 import com.textstudio.core.Project
+import com.textstudio.core.Safety
 import java.io.File
 import kotlin.concurrent.thread
 
@@ -105,6 +108,10 @@ class VideoExport(private val context: Context) {
     fun start(renderer: Renderer, project: Project, quality: Int, done: (Uri) -> Unit, failed: (String) -> Unit) {
         val id = ++job
         if (project.videoUri.isNotEmpty()) {
+            if (!Safety.isPickedMedia(project.videoUri)) {
+                failed("Unsupported video address")
+                return
+            }
             transform(EditedMediaItem.Builder(MediaItem.fromUri(project.videoUri)), renderer, project, quality, done, failed)
             return
         }
@@ -151,6 +158,8 @@ class VideoExport(private val context: Context) {
             )
             output.delete()
             transformer = Transformer.Builder(context)
+                // Media3 would otherwise report editing sessions to Android's media metrics service.
+                .setUsePlatformDiagnostics(false)
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {

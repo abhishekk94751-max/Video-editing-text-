@@ -1,3 +1,5 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package com.textstudio.app
 
 import android.content.Context
@@ -56,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -64,6 +67,7 @@ import com.textstudio.core.Aspect
 import com.textstudio.core.Cue
 import com.textstudio.core.History
 import com.textstudio.core.Project
+import com.textstudio.core.Safety
 import com.textstudio.core.Subtitles
 import com.textstudio.core.TextLayer
 import kotlinx.coroutines.Dispatchers
@@ -110,7 +114,8 @@ fun EditorScreen(initial: Project, s: Strings, store: ProjectStore, renderer: Re
     BackHandler { leave() }
 
     val player = remember(project.videoUri) {
-        if (project.videoUri.isEmpty()) null else ExoPlayer.Builder(context).build().apply {
+        if (!Safety.isPickedMedia(project.videoUri)) null else ExoPlayer.Builder(context).setUsePlatformDiagnostics(false).build().apply {
+            setWakeMode(C.WAKE_MODE_NONE)
             setMediaItem(MediaItem.fromUri(project.videoUri))
             prepare()
             seekTo(Snapshot.withoutReadObservation { timeMs })

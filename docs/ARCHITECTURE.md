@@ -5,15 +5,18 @@
 
 Modules are split further only when a part grows enough to need it.
 
-Build (JDK 17, Android SDK 35, Gradle 8.11.1): `gradle :core:test :app:assembleRelease`.
-GitHub Actions does this on every push and publishes it (see Updates).
+Build (JDK 17, Android SDK 36, Gradle 8.14.9):
+`gradle :core:test :app:lintGithubRelease :app:lintPlayRelease :app:assembleGithubRelease :app:bundlePlayRelease`.
+GitHub Actions does this on every push, then checks permissions, exported components, 16 KB page alignment
+and dependency vulnerabilities. See [PLAY-STORE.md](PLAY-STORE.md) and [PRIVACY.md](PRIVACY.md).
 
-Dependencies: Kotlin 2.0.21, Android Gradle Plugin 8.7.3, Compose BOM 2024.12.01, Activity Compose 1.9.3,
-Lifecycle 2.8.7, Media3 1.5.1, JUnit 4.13.2. Minimum Android 10.
+Dependencies: Kotlin 2.2.21, Android Gradle Plugin 8.13.2, Compose BOM 2026.04.01, Activity Compose 1.12.4,
+Lifecycle 2.10.0, Media3 1.9.5, Guava 33.7.2 (pinned for a security fix), JUnit 4.13.2.
+Minimum Android 10, target Android 16 (API 36).
 
 ## Updates
 
-Every push to `main` or `text-studio-v1` publishes a signed APK as a GitHub Release, once these two
+Only the `github` build checks for updates. Every push to `main` or `text-studio-v1` publishes its signed APK as a GitHub Release, once these two
 repository secrets exist: `KEYSTORE_BASE64` and `KEYSTORE_PASSWORD`. Other branches and pull requests
 are built with a throwaway key and cannot publish. The app checks the latest release and offers to
 download it; an automatic check is reused for 6 hours, the button always asks again. Keep a private copy

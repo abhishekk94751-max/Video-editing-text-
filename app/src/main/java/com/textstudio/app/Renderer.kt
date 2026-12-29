@@ -14,6 +14,7 @@ import android.text.TextPaint
 import com.textstudio.core.Align
 import com.textstudio.core.Animator
 import com.textstudio.core.Project
+import com.textstudio.core.Safety
 import com.textstudio.core.TextLayer
 import java.io.File
 import kotlin.math.ceil
@@ -76,11 +77,19 @@ class Renderer(context: Context) {
     private fun typeface(layer: TextLayer): Typeface {
         val base = typefaces.getOrPut(layer.font) {
             if (layer.font.startsWith("file:")) {
-                runCatching { Typeface.createFromFile(File(fontDir, layer.font.removePrefix("file:"))) }
-                    .getOrDefault(Typeface.DEFAULT)
+                val name = layer.font.removePrefix("file:")
+                runCatching {
+                    require(Safety.isFontFileName(name))
+                    Typeface.createFromFile(File(fontDir, name))
+                }.getOrDefault(Typeface.DEFAULT)
             } else Typeface.create(layer.font, Typeface.NORMAL)
         }
-        val style = (if (layer.bold) Typeface.BOLD else 0) or (if (layer.italic) Typeface.ITALIC else 0)
+        val style = when {
+            layer.bold && layer.italic -> Typeface.BOLD_ITALIC
+            layer.bold -> Typeface.BOLD
+            layer.italic -> Typeface.ITALIC
+            else -> Typeface.NORMAL
+        }
         return Typeface.create(base, style)
     }
 
