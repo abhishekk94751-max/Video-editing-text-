@@ -9,6 +9,7 @@ import com.textstudio.core.Aspect
 import com.textstudio.core.Decoded
 import com.textstudio.core.Project
 import com.textstudio.core.ProjectCodec
+import com.textstudio.core.Safety
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -73,12 +74,15 @@ class ProjectStore(context: Context) {
 
 /** Decodes a picture, scaled down so it cannot exhaust memory. */
 fun loadImage(context: Context, uri: String): Bitmap? = runCatching {
+    require(Safety.isPickedMedia(uri))
     ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, Uri.parse(uri))) { decoder, info, _ ->
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         val largest = maxOf(info.size.width, info.size.height)
         if (largest > 2048) decoder.setTargetSampleSize((largest + 2047) / 2048)
     }
 }.getOrNull()
+
+private const val MAX_FONT_BYTES = 30L * 1024 * 1024
 
 /** Copies a font into the app. Returns its font id, or null if it is not a usable font. */
 fun importFont(context: Context, uri: Uri): String? = runCatching {
@@ -90,7 +94,19 @@ fun importFont(context: Context, uri: Uri): String? = runCatching {
     // Checked under another name first, so a bad file cannot replace a good font of the same name.
     val temp = File.createTempFile("import", ".part", fonts)
     try {
-        context.contentResolver.openInputStream(uri)!!.use { input -> temp.outputStream().use(input::copyTo) }
+        context.contentResolver.openInputStream(uri)!!.use { input ->
+            temp.outputStream().use { output ->
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    require(total <= MAX_FONT_BYTES) { "Too big to be a font" }
+                    output.write(buffer, 0, read)
+                }
+            }
+        }
         checkNotNull(android.graphics.Typeface.Builder(temp).build()) { "Bad font" }
         check(temp.renameTo(File(fonts, name)))
     } finally {

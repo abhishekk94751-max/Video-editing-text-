@@ -17,6 +17,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import com.textstudio.core.Safety
 import com.textstudio.core.Versions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -50,7 +51,7 @@ private suspend fun checkForUpdate(context: Context, force: Boolean): Update = w
             val url = cache.getString("url", "").orEmpty()
             return@withContext when {
                 failed -> Update.Failed
-                url.isNotEmpty() && Versions.isNewer(tag, BuildConfig.VERSION_CODE) -> Update.Available(url)
+                Safety.isOwnDownload(url) && Versions.isNewer(tag, BuildConfig.VERSION_CODE) -> Update.Available(url)
                 else -> Update.Current
             }
         }
@@ -61,6 +62,8 @@ private suspend fun checkForUpdate(context: Context, force: Boolean): Update = w
         val connection = URL(LATEST).openConnection() as HttpURLConnection
         connection.connectTimeout = 10_000
         connection.readTimeout = 10_000
+        // The default names the phone model and Android version; GitHub does not need them.
+        connection.setRequestProperty("User-Agent", "TextStudio")
         try {
             // 404 means nothing has been published yet.
             if (connection.responseCode == 404) {
@@ -76,7 +79,7 @@ private suspend fun checkForUpdate(context: Context, force: Boolean): Update = w
             val assets = release.getJSONArray("assets")
             val apk = (0 until assets.length()).map(assets::getJSONObject).first { it.getString("name").endsWith(".apk") }
             val url = apk.getString("browser_download_url")
-            require(url.startsWith("https://"))
+            require(Safety.isOwnDownload(url))
             keep(tag, url)
             Update.Available(url)
         } finally {

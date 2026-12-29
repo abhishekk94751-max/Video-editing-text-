@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -45,6 +47,7 @@ fun HomeScreen(
     var renaming by remember { mutableStateOf<Project?>(null) }
     var deleting by remember { mutableStateOf<Project?>(null) }
     var languageMenu by remember { mutableStateOf(false) }
+    var privacy by remember { mutableStateOf(false) }
     fun refresh() { projects = store.list() }
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -65,6 +68,7 @@ fun HomeScreen(
                 Text(s.lightTheme)
             }
             UpdateRow(s)
+            TextButton({ privacy = true }) { Text(s.privacy) }
             Text(s.newProject, Modifier.padding(top = 16.dp, bottom = 8.dp), style = MaterialTheme.typography.titleLarge)
             listOf(Aspect.REEL to s.reel, Aspect.SQUARE to s.square, Aspect.WIDE to s.wide).forEach { (aspect, label) ->
                 Button({ onOpen(store.create("${s.project} ${projects.size + 1}", aspect)) }, Modifier.fillMaxWidth()) { Text(label) }
@@ -93,6 +97,19 @@ fun HomeScreen(
         }
     }
 
+    if (privacy) {
+        AlertDialog(
+            onDismissRequest = { privacy = false },
+            title = { Text(s.privacy) },
+            text = {
+                Text(
+                    s.privacyText + "\n\n" + if (BuildConfig.UPDATE_CHECK) s.privacyOnline else s.privacyOffline,
+                    Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = { TextButton({ privacy = false }) { Text(s.ok) } },
+        )
+    }
     renaming?.let { project ->
         var name by remember(project.id) { mutableStateOf(project.name) }
         AlertDialog(

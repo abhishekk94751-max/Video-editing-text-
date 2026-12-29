@@ -17,6 +17,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 
 private val dark = darkColorScheme(
     primary = Color(0xFFC58CFF), onPrimary = Color(0xFF260A47), secondaryContainer = Color(0xFF4A2A70),
@@ -47,6 +49,13 @@ class MainActivity : ComponentActivity() {
             fun choose(value: Language) {
                 language = value
                 prefs.edit().putString("language", value.name).apply()
+            }
+            // The app draws behind the system bars, so their icons must contrast with the chosen theme.
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = lightTheme
+                    isAppearanceLightNavigationBars = lightTheme
+                }
             }
             MaterialTheme(if (lightTheme) light else dark) {
                 Surface(Modifier.fillMaxSize()) {

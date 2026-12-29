@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: "8.11.1" }
+        with: { gradle-version: "8.14.9" }
       - name: Prepare signing key
         id: key
         env:
@@ -40,22 +40,40 @@ jobs:
           fi
           echo "KEYSTORE_FILE=$file" >> "$GITHUB_ENV"
           echo "KEYSTORE_PASSWORD=$PASSWORD" >> "$GITHUB_ENV"
-      - name: Test and build
+      - name: Test, lint and build
         run: |
           set -o pipefail
-          gradle --no-daemon :core:test :app:assembleRelease 2>&1 | tee build.log
-          cp app/build/outputs/apk/release/app-release.apk TextStudio.apk
-          echo "APK size: $(stat -c %s TextStudio.apk) bytes" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Show errors
-        if: failure()
+          gradle --no-daemon --continue :core:test :app:lintGithubRelease :app:lintPlayRelease \
+            :app:assembleGithubRelease :app:assemblePlayRelease :app:bundlePlayRelease 2>&1 | tee build.log
+          suffix=""
+          [ "${{ steps.key.outputs.signed }}" = true ] || suffix="-TEST-KEY"
+          mkdir out
+          cp app/build/outputs/apk/github/release/app-github-release.apk out/TextStudio.apk
+          cp app/build/outputs/apk/play/release/app-play-release.apk "out/TextStudio-play$suffix.apk"
+          cp app/build/outputs/bundle/playRelease/app-play-release.aab "out/TextStudio-play$suffix.aab"
+          cp app/build/outputs/mapping/githubRelease/mapping.txt out/mapping-github.txt
+          cp app/build/outputs/mapping/playRelease/mapping.txt out/mapping-play.txt
+          (cd out && stat -c '%n: %s bytes' *.apk *.aab) | while read -r line; do echo "::notice::$line"; done
+      - name: Show errors and lint results
+        if: always()
         run: |
-          grep -E "^e: |error:|What went wrong|^> " build.log | head -30 | while IFS= read -r line; do echo "::error::$line"; done
+          [ -f build.log ] && grep -E "^e: |error:|What went wrong|^> " build.log | head -20 | while IFS= read -r line; do echo "::error::$line"; done
+          for f in app/build/reports/lint-results-*.txt; do
+            [ -f "$f" ] || continue
+            grep -E ": Error:" "$f" | head -10 | while IFS= read -r line; do echo "::error::$line"; done
+            echo "::notice::$(basename "$f"): $(tail -1 "$f") $(grep -oE 'Warning: .*\[[A-Za-z0-9]+\]' "$f" | grep -oE '\[[A-Za-z0-9]+\]$' | sort | uniq -c | tr '\n' ' ')"
+          done
+      - name: Security checks on the built files
+        run: bash .github/checks.sh out
+      - name: Known vulnerabilities in dependencies
+        run: |
+          gradle --no-daemon -q :app:dependencies --configuration githubReleaseRuntimeClasspath > runtime.txt
+          gradle --no-daemon -q buildEnvironment :app:buildEnvironment > buildtools.txt
+          python3 -I .github/audit.py runtime.txt buildtools.txt
       - uses: actions/upload-artifact@v4
         with:
           name: TextStudio
-          path: |
-            TextStudio.apk
-            app/build/outputs/mapping/release/mapping.txt
+          path: out
   publish:
     needs: build
     if: needs.build.outputs.signed == 'true'
