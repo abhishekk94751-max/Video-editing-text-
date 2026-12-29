@@ -27,4 +27,4 @@ Release builds use R8 and resource shrinking. Enum names are stored in project f
 ## Damaged project files
 
 Invalid values are replaced or limited to a safe range, and the original is first copied to
-`<id>.tsp.bak`. A file that cannot be read at all, or was made by a newer version, is left untouched.
+`<id>.tsp.<number>.bak`. A file that cannot be read at all, or was made by a newer version, is left untouched.
