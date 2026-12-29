@@ -26,9 +26,13 @@ class ProjectStore(context: Context) {
     private fun open(file: File): Project? {
         val decoded = read(file) ?: return null
         if (decoded.repaired) {
-            val backup = File(dir, file.name + ".bak")
+            // Named after the contents, so damage found later does not go without a copy of its own.
             // If no copy can be made, the project is not opened, so it cannot be overwritten.
-            if (!backup.exists() && runCatching { file.copyTo(backup) }.isFailure) return null
+            val copied = runCatching {
+                val backup = File(dir, "${file.name}.${file.readText().hashCode().toUInt()}.bak")
+                if (!backup.exists()) file.copyTo(backup)
+            }
+            if (copied.isFailure) return null
         }
         return decoded.project
     }
@@ -59,7 +63,7 @@ class ProjectStore(context: Context) {
 
     fun delete(project: Project) {
         file(project.id).delete()
-        File(dir, project.id + ".tsp.bak").delete()
+        dir.listFiles { f -> f.name.startsWith(project.id + ".tsp.") && f.extension == "bak" }?.forEach { it.delete() }
     }
 
     private companion object {
