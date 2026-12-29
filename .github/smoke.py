@@ -139,7 +139,8 @@ def open_project(name):
     raise RuntimeError(f"{name} does not open; saw {texts()}")
 
 def playback(label):
-    tap("▶")
+    tap("▶", verify=False)  # reading the screen would wait until playback has finished
+    time.sleep(1)
     sh(f"dumpsys gfxinfo {PKG} reset")
     time.sleep(5)
     info = sh(f"dumpsys gfxinfo {PKG}")
@@ -151,6 +152,13 @@ def playback(label):
                           p99_ms=number(r"99th percentile: (\d+)ms"))
     time.sleep(5)  # let it reach the end so the screen is idle again
 
+def three(label):
+    times = []
+    for _ in range(3):
+        export("Video MP4", "Movies", label)
+        times.append(results[label])
+    results[label] = sorted(times)
+
 def measure(tag):
     seed("perf", project("perf", "PerfProject", STYLED))
     seed("still", project("still", "StillProject", STATIC))
@@ -158,10 +166,10 @@ def measure(tag):
     open_project("PerfProject")
     shot(f"{tag}-editor")
     playback(f"{tag}_playback")
-    export("Video MP4", "Movies", f"{tag}_export_animated_s")
+    three(f"{tag}_export_animated_s")
     tap("←")
     open_project("StillProject")
-    export("Video MP4", "Movies", f"{tag}_export_static_s")
+    three(f"{tag}_export_static_s")
     tap("←")
     sh(f"rm {DATA}/files/projects/perf.tsp {DATA}/files/projects/still.tsp")
 
@@ -194,7 +202,7 @@ try:
     seed("bad", bad)
     seed("junk", "not a project")
     launch(); expect("Damaged"); open_project("Damaged"); expect("still here"); shot("damaged"); tap("←")
-    assert sh(f"cat {DATA}/files/projects/bad.tsp.bak") == bad, "backup differs"
+    assert sh(f"cat {DATA}/files/projects/bad.tsp.*.bak") == bad, "backup differs"
     assert sh(f"cat {DATA}/files/projects/junk.tsp") == "not a project"
     results["damaged_file_backup"] = "pass"
 
