@@ -1,0 +1,41 @@
+name: Device smoke test
+on:
+  push:
+    branches: [text-studio-v1-perf]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.11.1" }
+      - name: Build old and new APK with the same throwaway key
+        run: |
+          export KEYSTORE_FILE="$RUNNER_TEMP/test.p12" KEYSTORE_PASSWORD=not-for-release
+          keytool -genkeypair -keystore "$KEYSTORE_FILE" -storetype PKCS12 -storepass "$KEYSTORE_PASSWORD" \
+            -alias textstudio -keyalg RSA -keysize 2048 -validity 1 -dname CN=test
+          git worktree add "$RUNNER_TEMP/old" adb80d7
+          (cd "$RUNNER_TEMP/old" && GITHUB_RUN_NUMBER=1 gradle -q :app:assembleRelease)
+          cp "$RUNNER_TEMP/old/app/build/outputs/apk/release/app-release.apk" old.apk
+          GITHUB_RUN_NUMBER=2 gradle -q :app:assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk new.apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          script: python3 -I .github/smoke.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: smoke, path: out }
