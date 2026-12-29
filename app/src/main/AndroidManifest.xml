@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
     <!-- Media3 asks for this to pick streaming quality; only files on the phone are played here. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
+    <!-- ExoPlayer's wake lock is for background playback, which the app never does (export keeps the screen on). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" tools:node="remove" />
     <application
         android:label="Text Studio"
         android:icon="@drawable/ic_app"

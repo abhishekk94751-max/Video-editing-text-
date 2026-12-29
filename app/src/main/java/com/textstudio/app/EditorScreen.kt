@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -114,6 +115,7 @@ fun EditorScreen(initial: Project, s: Strings, store: ProjectStore, renderer: Re
 
     val player = remember(project.videoUri) {
         if (!Safety.isPickedMedia(project.videoUri)) null else ExoPlayer.Builder(context).build().apply {
+            setWakeMode(C.WAKE_MODE_NONE)
             setMediaItem(MediaItem.fromUri(project.videoUri))
             prepare()
             seekTo(Snapshot.withoutReadObservation { timeMs })

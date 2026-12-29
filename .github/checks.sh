@@ -22,15 +22,17 @@ for apk in "$dir"/*.apk; do
   echo "$manifest" | grep -q "usesCleartextTraffic.*=false" || fail "$name allows cleartext traffic"
   # Exported components, with the permission that guards each one.
   exported=$(echo "$manifest" | awk '
-    function out() { if (tag ~ /activity|service|receiver|provider/ && exp) print tag ":" name (perm ? " guarded by " perm : "") }
-    /E: / { out(); tag=$2; name=""; perm=""; exp=0 }
+    function out() { if (tag ~ /activity|service|receiver|provider/ && shared) print tag ":" name (perm ? " guarded by " perm : "") }
+    /E: / { out(); tag=$2; name=""; perm=""; shared=0 }
     /android:name\(/ && name=="" { split($0,a,"\""); name=a[2] }
     /android:permission\(/ { split($0,a,"\""); perm=a[2] }
-    /android:exported\(.*=true/ { exp=1 }
+    /android:exported\(.*=true/ { shared=1 }
     END { out() }' | tr '\n' ';')
   echo "::notice::$name permissions: [${permissions}] exported: $exported"
   unguarded=$(echo "$exported" | tr ';' '\n' | grep -v 'guarded by android.permission.DUMP' | grep -v 'com.textstudio.app.MainActivity' | grep . || true)
   [ -z "$unguarded" ] || fail "$name unexpected exported component: $unguarded"
+  # If the launcher activity is not listed, this check itself is broken.
+  echo "$exported" | grep -q 'com.textstudio.app.MainActivity' || fail "$name: exported components could not be read"
   # 16 KB memory pages: required by Google Play for apps with native code.
   "$tools/zipalign" -c -P 16 4 "$apk" || fail "$name is not 16 KB zip-aligned"
   rm -rf /tmp/so && mkdir /tmp/so && unzip -qo "$apk" 'lib/*' -d /tmp/so 2>/dev/null
