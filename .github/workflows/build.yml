@@ -57,7 +57,7 @@ jobs:
       - name: Show errors and lint results
         if: always()
         run: |
-          [ -f build.log ] && grep -E "^e: |error:|What went wrong|^> " build.log | head -20 | while IFS= read -r line; do echo "::error::$line"; done
+          [ -f build.log ] && grep -E "^e: |error:" build.log | head -5 | while IFS= read -r line; do echo "::error::$line"; done
           for f in app/build/reports/lint-results-*.txt; do
             [ -f "$f" ] || continue
             { grep -i -A2 "error" "$f" || head -8 "$f"; } | head -12 | while IFS= read -r line; do echo "::error::$line"; done
