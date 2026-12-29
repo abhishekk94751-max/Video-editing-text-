@@ -1,5 +1,6 @@
 package com.textstudio.app
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Column
@@ -32,23 +33,59 @@ private sealed interface Update {
     data class Available(val apkUrl: String) : Update
 }
 
-private suspend fun checkForUpdate(): Update = withContext(Dispatchers.IO) {
+private const val GOOD_FOR = 6 * 60 * 60 * 1000L
+private const val RETRY_AFTER = 15 * 60 * 1000L
+
+/**
+ * The automatic check reuses a recent answer, so going back to the home screen does not call GitHub
+ * again. [force] is the manual button, which always asks.
+ */
+private suspend fun checkForUpdate(context: Context, force: Boolean): Update = withContext(Dispatchers.IO) {
+    val cache = context.getSharedPreferences("update", Context.MODE_PRIVATE)
+    val now = System.currentTimeMillis()
+    if (!force) {
+        val failed = cache.getBoolean("failed", false)
+        if (Versions.isFresh(cache.getLong("at", 0), now, if (failed) RETRY_AFTER else GOOD_FOR)) {
+            val tag = cache.getString("tag", "").orEmpty()
+            val url = cache.getString("url", "").orEmpty()
+            return@withContext when {
+                failed -> Update.Failed
+                url.isNotEmpty() && Versions.isNewer(tag, BuildConfig.VERSION_CODE) -> Update.Available(url)
+                else -> Update.Current
+            }
+        }
+    }
+    fun keep(tag: String, url: String, failed: Boolean = false) =
+        cache.edit().putLong("at", now).putString("tag", tag).putString("url", url).putBoolean("failed", failed).apply()
     runCatching {
         val connection = URL(LATEST).openConnection() as HttpURLConnection
         connection.connectTimeout = 10_000
         connection.readTimeout = 10_000
         try {
             // 404 means nothing has been published yet.
-            if (connection.responseCode == 404) return@runCatching Update.Current
+            if (connection.responseCode == 404) {
+                keep("", "")
+                return@runCatching Update.Current
+            }
             val release = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-            if (!Versions.isNewer(release.getString("tag_name"), BuildConfig.VERSION_CODE)) return@runCatching Update.Current
+            val tag = release.getString("tag_name")
+            if (!Versions.isNewer(tag, BuildConfig.VERSION_CODE)) {
+                keep(tag, "")
+                return@runCatching Update.Current
+            }
             val assets = release.getJSONArray("assets")
             val apk = (0 until assets.length()).map(assets::getJSONObject).first { it.getString("name").endsWith(".apk") }
-            Update.Available(apk.getString("browser_download_url"))
+            val url = apk.getString("browser_download_url")
+            require(url.startsWith("https://"))
+            keep(tag, url)
+            Update.Available(url)
         } finally {
             connection.disconnect()
         }
-    }.getOrDefault(Update.Failed)
+    }.getOrElse {
+        keep("", "", failed = true)
+        Update.Failed
+    }
 }
 
 /** Checks on opening the home screen, and again on request. The browser downloads the APK. */
@@ -59,7 +96,7 @@ fun UpdateRow(s: Strings) {
     var state by remember { mutableStateOf<Update?>(null) }
     var asked by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { state = checkForUpdate() }
+    LaunchedEffect(Unit) { state = checkForUpdate(context, force = false) }
 
     Column {
         val found = state
@@ -70,7 +107,7 @@ fun UpdateRow(s: Strings) {
             }, Modifier.fillMaxWidth()) { Text(s.newVersion) }
         } else {
             TextButton(
-                { busy = true; scope.launch { state = checkForUpdate(); asked = true; busy = false } },
+                { busy = true; scope.launch { state = checkForUpdate(context, force = true); asked = true; busy = false } },
                 enabled = !busy,
             ) { Text("${s.checkUpdate} (${BuildConfig.VERSION_NAME})") }
             if (asked && !busy) Text(if (found == Update.Failed) s.updateFailed else s.upToDate)

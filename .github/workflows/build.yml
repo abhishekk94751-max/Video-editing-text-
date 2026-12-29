@@ -3,33 +3,40 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+# Read-only by default; only the release job below may write.
 permissions:
-  contents: write # to publish releases
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      HAS_KEY: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.KEYSTORE_PASSWORD != '' }}
+      # The real signing key is only given to builds that may publish: never to pull requests or other branches.
+      PUBLISHABLE: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/text-studio-v1') }}
+    outputs:
+      signed: ${{ steps.key.outputs.signed }}
     steps:
       - uses: actions/checkout@v4
+        with: { persist-credentials: false }
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.11.1" }
       - name: Prepare signing key
+        id: key
         env:
-          KEY: ${{ secrets.KEYSTORE_BASE64 }}
-          PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY: ${{ env.PUBLISHABLE == 'true' && secrets.KEYSTORE_BASE64 || '' }}
+          PASSWORD: ${{ env.PUBLISHABLE == 'true' && secrets.KEYSTORE_PASSWORD || '' }}
         run: |
           file="$RUNNER_TEMP/release.p12"
-          if [ "$HAS_KEY" = true ]; then
+          if [ -n "$KEY" ] && [ -n "$PASSWORD" ]; then
             echo "$KEY" | base64 -d > "$file"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
           else
             # Throwaway key: proves the release build works, but is never published.
             PASSWORD=not-for-release
             keytool -genkeypair -keystore "$file" -storetype PKCS12 -storepass "$PASSWORD" \
               -alias textstudio -keyalg RSA -keysize 2048 -validity 1 -dname CN=test
-            echo "::notice::Signing secrets are not set, so no update will be published."
+            echo "::notice::Not using the release key, so no update will be published from this build."
           fi
           echo "KEYSTORE_FILE=$file" >> "$GITHUB_ENV"
           echo "KEYSTORE_PASSWORD=$PASSWORD" >> "$GITHUB_ENV"
@@ -38,14 +45,29 @@ jobs:
           set -o pipefail
           gradle --no-daemon :core:test :app:assembleRelease 2>&1 | tee build.log
           cp app/build/outputs/apk/release/app-release.apk TextStudio.apk
+          echo "APK size: $(stat -c %s TextStudio.apk) bytes" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Show errors
         if: failure()
         run: |
           grep -E "^e: |error:|What went wrong|^> " build.log | head -30 | while IFS= read -r line; do echo "::error::$line"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TextStudio
+          path: |
+            TextStudio.apk
+            app/build/outputs/mapping/release/mapping.txt
+  publish:
+    needs: build
+    if: needs.build.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to create the release
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: TextStudio }
       - name: Publish update
-        if: env.HAS_KEY == 'true' && github.event_name != 'pull_request' && (github.ref_name == 'main' || github.ref_name == 'text-studio-v1')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$GITHUB_RUN_NUMBER" TextStudio.apk --target "$GITHUB_SHA" \
+          gh release create "v$GITHUB_RUN_NUMBER" TextStudio.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Text Studio 0.1.$GITHUB_RUN_NUMBER" --generate-notes --latest

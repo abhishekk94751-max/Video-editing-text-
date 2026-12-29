@@ -62,19 +62,15 @@ object Animator {
 
     private fun ease(t: Float): Float = 1 - (1 - t) * (1 - t) * (1 - t)
 
-    /** Reveals by grapheme cluster so Hindi matras are never split from their letter. */
+    /** Reveals by grapheme cluster so Hindi matras and conjuncts are never split. */
     private fun typed(text: String, p: Float): String {
-        val breaks = java.text.BreakIterator.getCharacterInstance()
-        breaks.setText(text)
-        val ends = mutableListOf<Int>()
-        var end = breaks.next()
-        while (end != java.text.BreakIterator.DONE) { ends += end; end = breaks.next() }
+        val ends = TextUnits.graphemeEnds(text)
         val shown = (ends.size * p).toInt()
         return if (shown == 0) "" else text.substring(0, ends[shown - 1])
     }
 
     private fun words(text: String, p: Float): String {
-        val ends = Regex("\\S+").findAll(text).map { it.range.last + 1 }.toList()
+        val ends = TextUnits.wordEnds(text)
         val shown = kotlin.math.ceil(ends.size * p).toInt()
         return if (shown == 0) "" else text.substring(0, ends[shown - 1])
     }
