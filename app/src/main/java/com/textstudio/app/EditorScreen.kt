@@ -67,6 +67,8 @@ import com.textstudio.core.Aspect
 import com.textstudio.core.Cue
 import com.textstudio.core.History
 import com.textstudio.core.Project
+import com.textstudio.core.ProjectFiles
+import com.textstudio.core.ProjectTooLargeException
 import com.textstudio.core.Safety
 import com.textstudio.core.Subtitles
 import com.textstudio.core.TextLayer
@@ -96,15 +98,23 @@ fun EditorScreen(initial: Project, s: Strings, store: ProjectStore, renderer: Re
     var result by remember { mutableStateOf<Pair<Uri, String>?>(null) }
     val videoExport = remember { VideoExport(context.applicationContext) }
 
-    fun edit(next: Project, tag: String? = null) {
+    fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+    /** False if the change would make the project too large to save, in which case it is not made. */
+    fun edit(next: Project, tag: String? = null): Boolean {
+        if (!ProjectFiles.fits(next)) {
+            toast(s.tooLarge)
+            return false
+        }
         history.push(next, tag)
         project = history.present
+        return true
     }
-    fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_LONG).show()
 
     val latest by rememberUpdatedState(project)
     fun saveNow() {
-        runCatching { store.save(latest) }.onFailure { toast(s.failed + ": " + it.message) }
+        runCatching { store.save(latest) }.onFailure {
+            toast(s.failed + ": " + if (it is ProjectTooLargeException) s.tooLarge else it.message)
+        }
     }
     LaunchedEffect(project) { delay(500); saveNow() }
     DisposableEffect(Unit) { onDispose { saveNow(); videoExport.cancel() } }
@@ -151,7 +161,7 @@ fun EditorScreen(initial: Project, s: Strings, store: ProjectStore, renderer: Re
 
     fun addText() {
         val layer = TextLayer(project.nextId(), s.newText, endMs = project.durationMs, y = 0.5f)
-        edit(project.copy(layers = project.layers + layer))
+        if (!edit(project.copy(layers = project.layers + layer))) return
         selectedId = layer.id
         if (timeMs < layer.startMs || timeMs > layer.endMs) seek(0)
     }
@@ -160,7 +170,7 @@ fun EditorScreen(initial: Project, s: Strings, store: ProjectStore, renderer: Re
         if (uri != null) {
             scope.launch {
                 val video = withContext(Dispatchers.IO) { readVideo(context, uri) }
-                if (video == null) toast(s.badFile) else { edit(withVideo(project, video)); seek(0) }
+                if (video == null) toast(s.badFile) else if (edit(withVideo(project, video))) seek(0)
             }
         }
     }
@@ -197,9 +207,10 @@ fun EditorScreen(initial: Project, s: Strings, store: ProjectStore, renderer: Re
                             boxColor = 0x99000000.toInt(), startMs = c.startMs, endMs = c.endMs)
                     }
                     val end = if (project.videoUri.isEmpty()) maxOf(project.durationMs, cues.maxOf { it.endMs }) else project.durationMs
-                    edit(project.copy(layers = project.layers + layers, durationMs = end))
-                    selectedId = first
-                    seek(cues.first().startMs + 1)
+                    if (edit(project.copy(layers = project.layers + layers, durationMs = end))) {
+                        selectedId = first
+                        seek(cues.first().startMs + 1)
+                    }
                 }
             }
         }
@@ -352,7 +363,7 @@ fun EditorScreen(initial: Project, s: Strings, store: ProjectStore, renderer: Re
 
         Panel(
             Modifier.height(280.dp), s, project, project.layers.firstOrNull { it.id == selectedId }, renderer,
-            onEdit = ::edit,
+            onEdit = { next, tag -> edit(next, tag) },
             onEditDone = history::seal,
             onSelect = { id ->
                 selectedId = id

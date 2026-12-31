@@ -6,31 +6,39 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.textstudio.core.Aspect
-import com.textstudio.core.Decoded
+import com.textstudio.core.Opened
 import com.textstudio.core.Project
-import com.textstudio.core.ProjectCodec
+import com.textstudio.core.ProjectFiles
 import com.textstudio.core.Safety
 import java.io.File
-import java.io.FileOutputStream
 import java.util.UUID
+
+/** [tooLarge] names saved projects that cannot be opened because of their size. */
+class Listing(val projects: List<Project>, val tooLarge: List<String>)
 
 class ProjectStore(context: Context) {
     private val dir = File(context.filesDir, "projects").apply { mkdirs() }
 
     private fun file(id: String) = File(dir, "$id.tsp")
 
-    /** Null for a file that is damaged beyond use or too big to be a project; it stays on disk. */
-    private fun read(file: File): Decoded? =
-        if (file.length() > MAX_BYTES) null else runCatching { ProjectCodec.read(file.readText()) }.getOrNull()
-
-    /** Before a file with invalid values can be saved over, a copy of the original is kept. */
-    private fun open(file: File): Project? {
-        val decoded = read(file) ?: return null
+    /**
+     * Null for a damaged file, which stays on disk. Before a file with invalid values can be saved over,
+     * a copy of the original is kept.
+     */
+    private fun open(file: File, tooLarge: MutableList<String>? = null): Project? {
+        val decoded = when (val opened = ProjectFiles.open(file)) {
+            is Opened.Ok -> opened.decoded
+            is Opened.TooLarge -> {
+                tooLarge?.add(opened.name)
+                return null
+            }
+            Opened.Unreadable -> return null
+        }
         if (decoded.repaired) {
             // Named after the contents, so damage found later does not go without a copy of its own.
             // If no copy can be made, the project is not opened, so it cannot be overwritten.
             val copied = runCatching {
-                val backup = File(dir, "${file.name}.${file.readText().hashCode().toUInt()}.bak")
+                val backup = File(dir, "${file.name}.${ProjectFiles.contentHash(file).toUInt()}.bak")
                 if (!backup.exists()) file.copyTo(backup)
             }
             if (copied.isFailure) return null
@@ -39,23 +47,20 @@ class ProjectStore(context: Context) {
     }
 
     /** Newest first. */
-    fun list(): List<Project> = dir.listFiles { f -> f.extension == "tsp" }.orEmpty()
-        .sortedByDescending { it.lastModified() }
-        .mapNotNull(::open)
+    fun list(): Listing {
+        val tooLarge = mutableListOf<String>()
+        val projects = dir.listFiles { f -> f.extension == "tsp" }.orEmpty()
+            .sortedByDescending { it.lastModified() }
+            .mapNotNull { open(it, tooLarge) }
+        return Listing(projects, tooLarge)
+    }
 
     /** Reads one project without decoding all the others. */
     fun load(id: String): Project? =
-        file(id).takeIf { it.isFile }?.let(::open)?.takeIf { it.id == id } ?: list().firstOrNull { it.id == id }
+        file(id).takeIf { it.isFile }?.let { open(it) }?.takeIf { it.id == id } ?: list().projects.firstOrNull { it.id == id }
 
-    /** Writes to a temporary file first so a crash cannot leave half a project. */
-    fun save(project: Project) {
-        val temp = File(dir, project.id + ".tmp")
-        FileOutputStream(temp).use {
-            it.write(ProjectCodec.encode(project).toByteArray())
-            it.fd.sync()
-        }
-        check(temp.renameTo(file(project.id))) { "Could not save the project" }
-    }
+    /** Throws [com.textstudio.core.ProjectTooLargeException] rather than write a file that could not be read back. */
+    fun save(project: Project) = ProjectFiles.write(project, file(project.id))
 
     fun create(name: String, aspect: Aspect): Project =
         Project(UUID.randomUUID().toString(), name, aspect).also(::save)
@@ -65,10 +70,6 @@ class ProjectStore(context: Context) {
     fun delete(project: Project) {
         file(project.id).delete()
         dir.listFiles { f -> f.name.startsWith(project.id + ".tsp.") && f.extension == "bak" }?.forEach { it.delete() }
-    }
-
-    private companion object {
-        const val MAX_BYTES = 10L * 1024 * 1024
     }
 }
 

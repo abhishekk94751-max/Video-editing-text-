@@ -16,11 +16,14 @@ object ProjectCodec {
     private const val MAX_MS = 3_600_000_000L
     private val safeId = Regex("[A-Za-z0-9_-]{1,64}")
 
-    fun encode(p: Project): String = buildString {
-        appendLine(record("v" to VERSION, "id" to p.id, "name" to p.name, "aspect" to p.aspect.name,
+    fun encode(p: Project): String = buildString { encodeLines(p).forEach { appendLine(it) } }
+
+    /** The file one line at a time, so a large project is never held as a single string. Always ASCII. */
+    fun encodeLines(p: Project): Sequence<String> = sequence {
+        yield(record("v" to VERSION, "id" to p.id, "name" to p.name, "aspect" to p.aspect.name,
             "bg" to p.background, "video" to p.videoUri, "image" to p.imageUri, "duration" to p.durationMs))
         p.layers.forEach { l ->
-            appendLine(record("id" to l.id, "text" to l.text, "x" to l.x, "y" to l.y, "size" to l.size,
+            yield(record("id" to l.id, "text" to l.text, "x" to l.x, "y" to l.y, "size" to l.size,
                 "color" to l.color, "color2" to l.color2, "font" to l.font, "bold" to l.bold,
                 "italic" to l.italic, "underline" to l.underline, "align" to l.align.name,
                 "letter" to l.letterSpacing, "line" to l.lineSpacing, "outline" to l.outline,
@@ -34,10 +37,14 @@ object ProjectCodec {
     fun decode(content: String): Project = read(content).project
 
     /** Throws [IllegalArgumentException] if this is not a project this version can open. */
-    fun read(content: String): Decoded {
-        val lines = content.removePrefix("\uFEFF").lines().filter { it.isNotBlank() }
-        require(lines.isNotEmpty()) { "Empty project file" }
-        val head = Fields(lines.first())
+    fun read(content: String): Decoded = read(content.lineSequence())
+
+    /** As above, one line at a time. */
+    fun read(content: Sequence<String>): Decoded {
+        val lines = content.mapIndexed { i, line -> if (i == 0) line.removePrefix("\uFEFF") else line }
+            .filter { it.isNotBlank() }.iterator()
+        require(lines.hasNext()) { "Empty project file" }
+        val head = Fields(lines.next())
         val version = requireNotNull(head["v"]?.toIntOrNull()?.takeIf { it >= 1 }) { "Not a project file" }
         require(version <= VERSION) { "Project was made by a newer app version" }
         // The id becomes the file name, so it must not be able to point anywhere else.
@@ -45,22 +52,24 @@ object ProjectCodec {
         val base = Project(id, head["name"].orEmpty())
         var repaired = head.broken
 
-        val records = lines.drop(1).map(::Fields)
-        var free = records.maxOfOrNull { it["id"]?.toLongOrNull()?.takeIf { n -> n in 1..Int.MAX_VALUE } ?: 0L } ?: 0L
-        val used = HashSet<Long>()
-        val layers = records.mapNotNull { f ->
+        // Each line is turned into its layer at once; keeping every line's fields would cost far more memory.
+        // Ids are settled afterwards, because a replacement id must be above every id in the file.
+        var highest = 0L
+        val records = ArrayList<Pair<Long?, TextLayer>>()
+        lines.forEach { line ->
+            val f = Fields(line)
+            f["id"]?.toLongOrNull()?.takeIf { it in 1..Int.MAX_VALUE }?.let { highest = maxOf(highest, it) }
+            val layerId = f["id"]?.toLongOrNull()?.takeIf { it in 0..Int.MAX_VALUE }
+            if (layerId == null && f["text"] == null) repaired = true else records.add(layerId to layer(layerId ?: 0, f))
             repaired = repaired || f.broken
-            var layerId = f["id"]?.toLongOrNull()?.takeIf { it in 0..Int.MAX_VALUE }
-            if (layerId == null && f["text"] == null) {
+        }
+        var free = highest
+        val used = HashSet<Long>()
+        val layers = records.map { (wanted, layer) ->
+            if (wanted != null && used.add(wanted)) layer else {
                 repaired = true
-                return@mapNotNull null
+                layer.copy(id = ++free).also { used.add(free) }
             }
-            if (layerId == null || !used.add(layerId)) {
-                layerId = ++free
-                used.add(layerId)
-                repaired = true
-            }
-            layer(layerId, f).also { repaired = repaired || f.broken }
         }
         val project = base.copy(
             aspect = head.enum("aspect", base.aspect),

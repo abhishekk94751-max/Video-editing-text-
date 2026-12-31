@@ -27,6 +27,18 @@ of the key: if it is lost, updates can no longer install over the old app.
 Release builds use R8 and resource shrinking. Enum names are stored in project files, so
 `app/proguard-rules.pro` keeps them. The mapping file for reading crash reports is in the build artifact.
 
+## Project size limit
+
+A project file may be at most 32 MiB (`ProjectFiles.MAX_BYTES`), for saving and opening alike. A change
+that would go over it is refused with a message, and a saved file over it is listed with a notice and
+left untouched. A Hindi letter takes 9 bytes in the file, so the largest subtitle import (2,000,000
+characters) needs about 18 MB plus a few hundred bytes per cue.
+
+## Video export
+
+Each export has its own working files and cancel flag (`ExportJobs`). The result stays hidden from other
+apps until it is completely copied, and Cancel works until success is reported.
+
 ## Damaged project files
 
 Invalid values are replaced or limited to a safe range, and the original is first copied to

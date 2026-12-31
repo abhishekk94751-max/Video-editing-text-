@@ -1,5 +1,6 @@
 package com.textstudio.app
 
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,9 +30,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.textstudio.core.Aspect
 import com.textstudio.core.Project
+import com.textstudio.core.ProjectTooLargeException
 
 @Composable
 fun HomeScreen(
@@ -43,12 +46,22 @@ fun HomeScreen(
     onOpen: (Project) -> Unit,
 ) {
     val s = language.strings
-    var projects by remember { mutableStateOf(store.list()) }
+    var listing by remember { mutableStateOf(store.list()) }
+    val projects = listing.projects
+    val context = LocalContext.current
     var renaming by remember { mutableStateOf<Project?>(null) }
     var deleting by remember { mutableStateOf<Project?>(null) }
     var languageMenu by remember { mutableStateOf(false) }
     var privacy by remember { mutableStateOf(false) }
-    fun refresh() { projects = store.list() }
+    fun refresh() { listing = store.list() }
+    /** Saving a copy or a new name can fail, for instance when it takes a project over the size limit. */
+    fun change(action: () -> Unit) {
+        runCatching(action).onFailure {
+            val reason = if (it is ProjectTooLargeException) s.tooLarge else it.message
+            Toast.makeText(context, s.failed + ": " + reason, Toast.LENGTH_LONG).show()
+        }
+        refresh()
+    }
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
@@ -74,7 +87,15 @@ fun HomeScreen(
                 Button({ onOpen(store.create("${s.project} ${projects.size + 1}", aspect)) }, Modifier.fillMaxWidth()) { Text(label) }
             }
             Text(s.myProjects, Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleLarge)
-            if (projects.isEmpty()) Text(s.noProjects, Modifier.padding(top = 8.dp))
+            if (projects.isEmpty() && listing.tooLarge.isEmpty()) Text(s.noProjects, Modifier.padding(top = 8.dp))
+        }
+        items(listing.tooLarge) { name ->
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text(name, style = MaterialTheme.typography.titleMedium)
+                    Text(s.tooLargeToOpen, color = MaterialTheme.colorScheme.error)
+                }
+            }
         }
         items(projects, key = { it.id }) { project ->
             var menu by remember { mutableStateOf(false) }
@@ -88,7 +109,7 @@ fun HomeScreen(
                         TextButton({ menu = true }) { Text("⋮", style = MaterialTheme.typography.titleLarge) }
                         DropdownMenu(menu, { menu = false }) {
                             DropdownMenuItem({ Text(s.rename) }, { menu = false; renaming = project })
-                            DropdownMenuItem({ Text(s.duplicate) }, { menu = false; store.duplicate(project); refresh() })
+                            DropdownMenuItem({ Text(s.duplicate) }, { menu = false; change { store.duplicate(project) } })
                             DropdownMenuItem({ Text(s.delete) }, { menu = false; deleting = project })
                         }
                     }
@@ -117,7 +138,7 @@ fun HomeScreen(
             title = { Text(s.rename) },
             text = { OutlinedTextField(name, { name = it }, singleLine = true) },
             confirmButton = {
-                TextButton({ store.save(project.copy(name = name.trim())); renaming = null; refresh() }, enabled = name.isNotBlank()) { Text(s.ok) }
+                TextButton({ renaming = null; change { store.save(project.copy(name = name.trim())) } }, enabled = name.isNotBlank()) { Text(s.ok) }
             },
             dismissButton = { TextButton({ renaming = null }) { Text(s.cancel) } },
         )
